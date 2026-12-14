@@ -15,7 +15,8 @@ const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const COUNT = IS_MOBILE ? 22000 : 45000;
 const STAR_COUNT = IS_MOBILE ? 700 : 1400;
-const MORPH_SECONDS = REDUCED ? 0.01 : 2.6;
+const MORPH_SECONDS = REDUCED ? 0.01 : 2.9;
+const TAU = Math.PI * 2;
 
 const PALETTE = {
   mint: new THREE.Color("#7de0cb"),
@@ -30,13 +31,15 @@ const PALETTE = {
 
 /* section index → shape + camera preset */
 const SECTION_PRESETS = [
-  { shape: "brain", cam: [0.0, 0.25, 5.6], look: [0, 0, 0], spin: 0.1, offX: -2.0 },
-  { shape: "brain", cam: [0.9, 0.55, 4.6], look: [0, 0.05, 0], spin: 0.16, offX: -1.15 },
-  { shape: "heart", cam: [0.0, 0.1, 5.2], look: [0, 0, 0], spin: 0.12, offX: -1.15 },
-  { shape: "lotus", cam: [0.0, 0.9, 5.5], look: [0, -0.75, 0], spin: 0.14, offX: -1.15 },
-  { shape: "galaxy", cam: [0.0, 2.4, 4.6], look: [0, 0, 0], spin: 0.28, offX: -1.15 },
-  { shape: "galaxy", cam: [0.0, 3.3, 3.8], look: [0, 0, 0], spin: 0.3, offX: 0.0 },
-  { shape: "galaxy", cam: [0.0, 4.6, 2.6], look: [0, 0, 0], spin: 0.36, offX: 0.0 },
+  // size = the shape's half-width in world units; the layout fit uses it to keep
+  // the shape in the free space beside the text. center = behind a centred panel.
+  { shape: "brain", cam: [0.0, 0.25, 5.6], look: [0, 0, 0], spin: 0.1, size: 2.05 },
+  { shape: "brain", cam: [0.9, 0.55, 4.6], look: [0, 0.05, 0], spin: 0.16, size: 2.05 },
+  { shape: "heart", cam: [0.0, 0.1, 5.2], look: [0, 0, 0], spin: 0.12, size: 1.55 },
+  { shape: "lotus", cam: [0.0, 1.35, 5.4], look: [0, -0.55, 0], spin: 0.12, size: 2.0 },
+  { shape: "galaxy", cam: [0.0, 2.4, 4.6], look: [0, 0, 0], spin: 0.22, size: 2.1 },
+  { shape: "galaxy", cam: [0.0, 3.3, 3.8], look: [0, 0, 0], spin: 0.3, size: 2.6, center: true },
+  { shape: "galaxy", cam: [0.0, 4.6, 2.6], look: [0, 0, 0], spin: 0.36, size: 2.6, center: true },
 ];
 
 /* ------------------------------------------------------------- utilities */
@@ -180,7 +183,7 @@ const LOTUS_RINGS = [
   { petals: 8, open: 0.36, curl: 0.34, len: 1.35, base: 0.2, width: 0.3, y0: -0.62, share: 0.3 },
   { petals: 6, open: 0.16, curl: 0.22, len: 1.05, base: 0.13, width: 0.26, y0: -0.64, share: 0.22 },
 ];
-const LOTUS_SCALE = 1.15;
+const LOTUS_SCALE = 1.05;
 
 function fillLotus(i, n, pos, col) {
   const SCALE = LOTUS_SCALE;
@@ -195,8 +198,9 @@ function fillLotus(i, n, pos, col) {
       const p = Math.floor(rand(ring.petals));
       const theta = (p / ring.petals) * Math.PI * 2 + r * 0.4;
 
-      const u = Math.sqrt(rand(1)); // along the petal
-      const v = rand(1, -1); // across the petal
+      const u = Math.pow(rand(1), 0.8); // along the petal (not tip-heavy)
+      // ~30% of points trace the petal outline so each petal reads as a shape
+      const v = rand(1) < 0.3 ? (rand(1) < 0.5 ? -1 : 1) * rand(1, 0.9) : rand(1, -1);
 
       // centerline swept in the radial-vertical plane, curling outward with u
       const ang = ring.open + ring.curl * u * u;
@@ -204,14 +208,15 @@ function fillLotus(i, n, pos, col) {
       const height = ring.y0 + ring.len * u * Math.cos(ang);
 
       // leaf-shaped width, cupped edges pulled up and inward
-      const width = Math.sin(Math.PI * Math.min(1, u * 1.07)) * ring.width;
+      const width = Math.pow(Math.sin(Math.PI * Math.min(1, u * 1.04)), 0.6) * ring.width * 1.3;
       const cup = (1 - v * v);
-      const rr = radial - (1 - cup) * 0.06;
+      const rr = radial - (1 - cup) * 0.08;
 
       const cosT = Math.cos(theta), sinT = Math.sin(theta);
       const x = rr * sinT + v * width * cosT;
       const z = rr * cosT - v * width * sinT;
-      const y = height + cup * 0.05;
+      // spoon-shaped petal: edges lift, so the flower looks cupped, not flat
+      const y = height + cup * 0.04 + v * v * 0.1 * Math.sin(Math.PI * u);
 
       pos[i * 3] = x * SCALE + rand(0.015, -0.015);
       pos[i * 3 + 1] = y * SCALE + rand(0.015, -0.015);
@@ -431,8 +436,19 @@ const uniforms = {
   uPointer: { value: new THREE.Vector3(99, 99, 0) },
   uPointerStrength: { value: 0 },
   uSwirl: { value: REDUCED ? 0 : 1 },
+  // which shape the particles are heading to (target "B"), plus its live motion
+  uBrainB: { value: 1 },
+  uHeartB: { value: 0 },
+  uLotusB: { value: 0 },
+  uGalaxyB: { value: 0 },
+  uBloom: { value: 1 }, // lotus: 0 = closed bud, 1 = open flower
+  uBeat: { value: 0 }, // heart: current heartbeat pulse
+  uFocus: { value: 5.6 }, // depth-of-field focal distance
 };
 
+/* The morph, the shape motions and the depth of field all live in the
+   vertex shader. bakeDisplayed() mirrors the position math on the CPU, so an
+   interrupted morph continues from exactly what is on screen. */
 const mat = new THREE.ShaderMaterial({
   transparent: true,
   depthWrite: false,
@@ -450,53 +466,113 @@ const mat = new THREE.ShaderMaterial({
     uniform vec3 uPointer;
     uniform float uPointerStrength;
     uniform float uSwirl;
+    uniform float uBrainB;
+    uniform float uHeartB;
+    uniform float uLotusB;
+    uniform float uGalaxyB;
+    uniform float uBloom;
+    uniform float uBeat;
+    uniform float uFocus;
     varying vec3 vColor;
     varying float vTw;
+    varying float vBlur;
+
+    /* the target shape, with its own living motion applied */
+    vec3 targetB(vec3 b) {
+      if (uLotusB > 0.5) {            // petals open from a closed bud
+        float r = length(b.xz);
+        float k = 0.32 + 0.68 * uBloom;
+        b.xz *= k;
+        b.y += (1.0 - uBloom) * r * 0.55;
+      }
+      if (uGalaxyB > 0.5) {           // inner arms swing faster than outer ones
+        float r = length(b.xz);
+        float a = 0.35 / (0.45 + r) * sin(uTime * 0.3);
+        float c = cos(a), s = sin(a);
+        b.xz = vec2(c * b.x - s * b.z, s * b.x + c * b.z);
+      }
+      if (uHeartB > 0.5) b *= 1.0 + uBeat * 0.07;   // lub-dub
+      return b;
+    }
+
+    /* smooth, coherent drift: neighbours move together, like a living tissue */
+    vec3 flow(vec3 q, float t) {
+      return vec3(
+        sin(q.y * 2.1 + t * 0.7) + sin(q.z * 1.7 - t * 0.5),
+        sin(q.z * 2.3 + t * 0.6) + sin(q.x * 1.9 + t * 0.4),
+        sin(q.x * 2.0 - t * 0.65) + sin(q.y * 1.6 + t * 0.55)
+      );
+    }
 
     void main() {
-      float delay = fract(aSeed * 7.31) * 0.55;
-      float p = smoothstep(0.0, 1.0, clamp((uProgress * 1.55 - delay) / 1.0, 0.0, 1.0));
+      vec3 A = position;
+      vec3 B = targetB(aPosB);
 
-      vec3 pos = mix(position, aPosB, p);
+      /* the new shape assembles from its centre outward */
+      float delay = 0.38 * clamp(length(aPosB) / 2.4, 0.0, 1.0) + 0.12 * fract(aSeed * 7.31);
+      float l = clamp(uProgress * 1.5 - delay, 0.0, 1.0);
+      float p = l < 0.5 ? 4.0 * l * l * l : 1.0 - pow(-2.0 * l + 2.0, 3.0) * 0.5;
 
-      /* mid-flight swirl: particles scatter into a vortex while travelling */
-      float flight = sin(3.14159 * p) * uSwirl;
-      if (flight > 0.001) {
-        float a1 = aSeed * 40.0 + uTime * 0.6;
-        vec3 swirl = vec3(
-          sin(a1 + pos.y * 2.0),
-          cos(a1 * 1.3 + pos.z * 2.0),
-          sin(a1 * 0.7 + pos.x * 2.0)
-        );
-        pos += swirl * flight * (0.35 + fract(aSeed * 3.3) * 0.5);
+      vec3 pos;
+      float flight = 0.0;
+      if (p >= 1.0) {
+        pos = B;
+      } else if (p <= 0.0) {
+        pos = A;
+      } else {
+        /* each particle flies a curved arc that swings out and around */
+        vec3 mid = 0.5 * (A + B);
+        vec3 dir = normalize(vec3(mid.x + 1e-4, mid.y * 0.4, mid.z + 1e-4));
+        float s1 = fract(aSeed * 13.7), s2 = fract(aSeed * 5.3);
+        vec3 ctrl = mid + (dir * (0.5 + 0.9 * s1) + vec3(0.0, (s2 - 0.5) * 0.9, 0.0)) * uSwirl;
+        float sw = 0.75 * (0.4 + 0.8 * s1) * uSwirl;
+        float cs = cos(sw), sn = sin(sw);
+        ctrl.xz = vec2(cs * ctrl.x - sn * ctrl.z, sn * ctrl.x + cs * ctrl.z);
+        float q = 1.0 - p;
+        pos = q * q * A + 2.0 * q * p * ctrl + p * p * B;
+        flight = 4.0 * p * q;
       }
 
-      /* gentle breathing */
-      pos += normalize(pos + vec3(0.0001)) * sin(uTime * 0.9 + aSeed * 25.0) * 0.022 * uSwirl;
+      pos += flow(pos * 1.3, uTime * 0.8 + aSeed * 6.0) * 0.016 * uSwirl;
 
-      /* pointer repulsion — the mind reacts to touch */
+      /* the cursor pushes particles away and sends a soft ripple through them */
       vec3 toP = pos - uPointer;
       float pd = length(toP);
+      vec3 pn = toP / (pd + 1e-4);
       float push = smoothstep(1.1, 0.0, pd) * uPointerStrength;
-      pos += normalize(toP + vec3(0.0001)) * push * 0.5;
+      float ripple = sin(pd * 8.0 - uTime * 4.5) * smoothstep(1.8, 0.3, pd) * uPointerStrength;
+      pos += pn * (push * 0.5 + ripple * 0.03 * uSwirl);
 
       vec4 mv = modelViewMatrix * vec4(pos, 1.0);
       gl_Position = projectionMatrix * mv;
-      gl_PointSize = aSize * (1.0 + flight * 0.8 + push * 1.2) * uSize / max(1.0, -mv.z * 9.0);
 
-      vColor = mix(aColA, aColB, p) * (1.0 + push * 0.9);
+      /* depth of field: out-of-focus particles grow soft and dim */
+      float coc = clamp(abs(-mv.z - uFocus) * 0.5, 0.0, 2.0);
+      vBlur = coc;
+      gl_PointSize = aSize * (1.0 + flight * 0.7 + push * 1.2) * (1.0 + coc * 0.55)
+                   * uSize / max(1.0, -mv.z * 9.0);
+
+      vec3 col = mix(aColA, aColB, p);
+      /* neural firing: bright bands sweep through the brain */
+      float pulse = pow(max(0.0, sin(dot(aPosB, vec3(1.3, 0.6, 0.9)) * 2.6 - uTime * 2.4
+                                     + fract(aSeed * 3.1) * 0.6)), 14.0);
+      col *= 1.0 + pulse * 1.3 * uBrainB * p + uBeat * 0.45 * uHeartB * p
+                 + push * 0.9 + flight * 0.25;
+      vColor = col;
       vTw = 0.5 + 0.5 * sin(uTime * (0.8 + fract(aSeed * 3.7) * 2.4) + aSeed * 90.0);
     }
   `,
   fragmentShader: /* glsl */ `
     varying vec3 vColor;
     varying float vTw;
+    varying float vBlur;
     void main() {
       float d = length(gl_PointCoord - 0.5);
       if (d > 0.5) discard;
-      float body = smoothstep(0.5, 0.12, d);
-      float core = smoothstep(0.18, 0.0, d);
-      float a = (body * 0.8 + core) * (0.6 + 0.4 * vTw);
+      float b = clamp(vBlur * 0.5, 0.0, 1.0);
+      float body = smoothstep(0.5, mix(0.12, 0.0, b), d);
+      float core = smoothstep(mix(0.18, 0.05, b), 0.0, d) * (1.0 - b * 0.8);
+      float a = (body * 0.8 + core) * (0.6 + 0.4 * vTw) / (1.0 + vBlur * 0.9);
       gl_FragColor = vec4(vColor * (1.1 + core * 0.6), a);
     }
   `,
@@ -525,21 +601,21 @@ const obsessionSprites = [];
   const orbitTints = ["#7de0cb", "#a69af5", "#75bdea", "#ef86b0", "#f7ca6b"];
   OBSESSIONS.forEach((word, k) => {
     const cv = document.createElement("canvas");
-    cv.width = 512;
-    cv.height = 128;
+    cv.width = 1024; // double resolution: crisp at any screen density
+    cv.height = 256;
     const ctx = cv.getContext("2d");
     const tint = orbitTints[k % orbitTints.length];
-    ctx.font = "600 52px Tahoma, 'Segoe UI', sans-serif";
+    ctx.font = "600 100px Tahoma, 'Segoe UI', sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.shadowColor = tint;
-    ctx.shadowBlur = 26;
+    ctx.shadowBlur = 44;
     ctx.fillStyle = "#f4f7ff";
-    ctx.fillText(word, 256, 66);
+    ctx.fillText(word, 512, 132);
     ctx.shadowBlur = 0;
     ctx.globalAlpha = 0.85;
     ctx.fillStyle = tint;
-    ctx.fillText(word, 256, 66);
+    ctx.fillText(word, 512, 132);
 
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -552,12 +628,12 @@ const obsessionSprites = [];
         blending: THREE.AdditiveBlending,
       })
     );
-    sprite.scale.set(1.35, 0.34, 1);
+    sprite.scale.set(0.95, 0.24, 1);
     sprite.userData = {
-      radius: 1.85 + (k % 4) * 0.24,
-      speed: (0.22 + (k % 3) * 0.09) * (k % 2 === 0 ? 1 : -1),
-      phase: (k / OBSESSIONS.length) * Math.PI * 2,
-      wobble: 0.55 + (k % 3) * 0.25,
+      radius: 1.35 + (k % 4) * 0.15,
+      speed: (0.2 + (k % 3) * 0.07) * (k % 2 === 0 ? 1 : -1),
+      phase: (k / OBSESSIONS.length) * TAU,
+      wobble: 0.5 + (k % 3) * 0.2,
     };
     group.add(sprite);
     obsessionSprites.push(sprite);
@@ -571,18 +647,69 @@ let desiredShape = "brain"; // may be ahead of currentShape while a shape still 
 let morphActive = false;
 let morphStart = 0;
 
-function bakeInterrupted(progress) {
-  // freeze in-flight particles: bake current mix into attribute A
-  const a = posA.array, b = posB.array;
-  const ca = colA.array, cb = colB.array;
+const fract = (x) => x - Math.floor(x);
+const easeInOutCubic = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const _b = [0, 0, 0];
+
+/* CPU twin of targetB() in the vertex shader */
+function targetB(i, out) {
+  const b = posB.array, u = uniforms;
+  let x = b[i * 3], y = b[i * 3 + 1], z = b[i * 3 + 2];
+  if (u.uLotusB.value > 0.5) {
+    const r = Math.hypot(x, z), k = 0.32 + 0.68 * u.uBloom.value;
+    x *= k; z *= k;
+    y += (1 - u.uBloom.value) * r * 0.55;
+  }
+  if (u.uGalaxyB.value > 0.5) {
+    const r = Math.hypot(x, z);
+    const a = (0.35 / (0.45 + r)) * Math.sin(u.uTime.value * 0.3);
+    const c = Math.cos(a), sn = Math.sin(a);
+    const nx = c * x - sn * z, nz = sn * x + c * z;
+    x = nx; z = nz;
+  }
+  if (u.uHeartB.value > 0.5) {
+    const k = 1 + u.uBeat.value * 0.07;
+    x *= k; y *= k; z *= k;
+  }
+  out[0] = x; out[1] = y; out[2] = z;
+}
+
+/* Freeze what is on screen right now into attribute A (positions + colours),
+   so the next morph starts exactly where every particle currently is. */
+function bakeDisplayed() {
+  const a = posA.array, braw = posB.array, ca = colA.array, cb = colB.array;
+  const prog = uniforms.uProgress.value, sw = uniforms.uSwirl.value;
   for (let i = 0; i < COUNT; i++) {
-    const delay = (seeds[i] * 7.31 % 1) * 0.55;
-    const p = smoothstep((progress * 1.55 - delay) / 1.0);
-    for (let k = 0; k < 3; k++) {
-      const j = i * 3 + k;
-      a[j] += (b[j] - a[j]) * p;
-      ca[j] += (cb[j] - ca[j]) * p;
+    const j = i * 3;
+    targetB(i, _b);
+    const r = Math.hypot(braw[j], braw[j + 1], braw[j + 2]);
+    const delay = 0.38 * Math.min(1, r / 2.4) + 0.12 * fract(seeds[i] * 7.31);
+    const p = easeInOutCubic(Math.min(1, Math.max(0, prog * 1.5 - delay)));
+    if (p <= 0) continue;
+    if (p >= 1) {
+      a[j] = _b[0]; a[j + 1] = _b[1]; a[j + 2] = _b[2];
+      ca[j] = cb[j]; ca[j + 1] = cb[j + 1]; ca[j + 2] = cb[j + 2];
+      continue;
     }
+    const ax = a[j], ay = a[j + 1], az = a[j + 2];
+    const mx = (ax + _b[0]) / 2, my = (ay + _b[1]) / 2, mz = (az + _b[2]) / 2;
+    let dx = mx + 1e-4, dy = my * 0.4, dz = mz + 1e-4;
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    dx /= dl; dy /= dl; dz /= dl;
+    const s1 = fract(seeds[i] * 13.7), s2 = fract(seeds[i] * 5.3);
+    const reach = 0.5 + 0.9 * s1;
+    let cx = mx + dx * reach * sw;
+    const cy = my + (dy * reach + (s2 - 0.5) * 0.9) * sw;
+    let cz = mz + dz * reach * sw;
+    const ang = 0.75 * (0.4 + 0.8 * s1) * sw, cs = Math.cos(ang), sn = Math.sin(ang);
+    const rx = cs * cx - sn * cz;
+    cz = sn * cx + cs * cz;
+    cx = rx;
+    const q = 1 - p;
+    a[j] = q * q * ax + 2 * q * p * cx + p * p * _b[0];
+    a[j + 1] = q * q * ay + 2 * q * p * cy + p * p * _b[1];
+    a[j + 2] = q * q * az + 2 * q * p * cz + p * p * _b[2];
+    for (let k = 0; k < 3; k++) ca[j + k] += (cb[j + k] - ca[j + k]) * p;
   }
 }
 
@@ -591,15 +718,16 @@ function morphTo(name) {
   const target = SHAPES[name];
   if (!target) return;
 
-  if (morphActive) {
-    bakeInterrupted(uniforms.uProgress.value);
-  } else {
-    posA.array.set(posB.array);
-    colA.array.set(colB.array);
-  }
+  bakeDisplayed(); // uses the OLD target's flags
   posB.array.set(target.pos);
   colB.array.set(target.col);
   posA.needsUpdate = colA.needsUpdate = posB.needsUpdate = colB.needsUpdate = true;
+
+  uniforms.uBrainB.value = name === "brain" ? 1 : 0;
+  uniforms.uHeartB.value = name === "heart" ? 1 : 0;
+  uniforms.uLotusB.value = name === "lotus" ? 1 : 0;
+  uniforms.uGalaxyB.value = name === "galaxy" ? 1 : 0;
+  uniforms.uBloom.value = name === "lotus" && !REDUCED ? 0 : 1;
 
   uniforms.uProgress.value = 0;
   morphStart = performance.now();
@@ -627,11 +755,13 @@ window.addEventListener("pointerleave", () => { pointerTargetStrength = 0; });
 
 /* drag to turn the mind: rotate the whole particle group with inertia */
 const drag = { active: false, lastX: 0, lastY: 0, velY: 0, velX: 0, idle: 0 };
+let swayBase = null; // heart: the "facing you" yaw it sways around
 
 window.addEventListener("pointerdown", (e) => {
   if (e.pointerType !== "mouse") return; // touch keeps native scrolling
   if (e.target.closest("a, button, .card, .site-header, .shape-dots")) return;
   drag.active = true;
+  swayBase = null;
   drag.lastX = e.clientX;
   drag.lastY = e.clientY;
   drag.velY = drag.velX = 0;
@@ -664,6 +794,7 @@ const camState = {
   look: new THREE.Vector3(...SECTION_PRESETS[0].look),
   spin: SECTION_PRESETS[0].spin,
   offX: 0,
+  fit: 1,
 };
 
 function syncSection() {
@@ -686,6 +817,115 @@ function syncSection() {
 
 const clock = new THREE.Clock();
 let fpsSamples = 0, fpsTime = 0, degraded = false;
+let heartAmp = 0;
+const _wp = new THREE.Vector3();
+const _ndc = new THREE.Vector3();
+const _presetPos = new THREE.Vector3();
+const _presetLook = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
+const _toGroup = new THREE.Vector3();
+
+/* Where the shape should sit and how big: centred in the free space left of
+   the text panel (the page is RTL), shrunk if that space is too narrow. */
+function layoutFit(preset, depth) {
+  const aspect = window.innerWidth / window.innerHeight;
+  const halfH = depth * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const halfW = halfH * aspect; // world half-width visible at the shape's depth
+  const wide = window.innerWidth > 900;
+  const panel = sections[activeIndex] && sections[activeIndex].querySelector(".panel-inner");
+  if (!wide || preset.center || !panel) {
+    return { off: 0, fit: Math.max(0.55, Math.min(1, (halfW * 0.92) / preset.size)) };
+  }
+  const pr = panel.getBoundingClientRect();
+  // a frosted-glass card may veil the shape's edge a little; bare hero text may not
+  const veil = panel.classList.contains("card") ? pr.width * 0.12 : 0;
+  const freePx = Math.max(0, pr.left - 24 + veil);
+  const freeWorld = (freePx / window.innerWidth) * 2 * halfW; // free width, world units
+  return {
+    off: -halfW + freeWorld / 2,
+    fit: Math.max(0.42, Math.min(1, (freeWorld / 2) * 0.94 / preset.size)),
+  };
+}
+
+function updateShapeMotion(t, dt) {
+  // heartbeat: a lub-dub double pulse, fading in once the heart has formed
+  const wantBeat = currentShape === "heart" && uniforms.uProgress.value > 0.6;
+  heartAmp += ((wantBeat ? 1 : 0) - heartAmp) * Math.min(1, 2 * dt);
+  const ph = fract(t * 1.1);
+  const beat = Math.exp(-(((ph - 0.1) * 13) ** 2)) + 0.55 * Math.exp(-(((ph - 0.3) * 13) ** 2));
+  uniforms.uBeat.value = REDUCED ? 0 : heartAmp * beat;
+
+  // lotus: stays a bud while it assembles, then the petals open
+  if (uniforms.uLotusB.value > 0.5 && !REDUCED) {
+    const el = (performance.now() - morphStart) / 1000;
+    uniforms.uBloom.value = smoothstep((el / (MORPH_SECONDS + 1.8) - 0.45) / 0.55);
+  }
+}
+
+function updateRotation(t, dt) {
+  if (drag.active) { drag.idle = 0; return; }
+  group.rotation.y += drag.velY;
+  group.rotation.x = Math.max(-0.65, Math.min(0.65, group.rotation.x + drag.velX));
+  drag.velY *= 0.94;
+  drag.velX *= 0.94;
+  drag.idle += dt;
+  if (REDUCED || drag.idle <= 1.5) return;
+
+  if (currentShape === "heart" && desiredShape === "heart") {
+    // a heart only reads face-on: turn to face the viewer, then sway gently
+    if (swayBase === null) swayBase = Math.round(group.rotation.y / TAU) * TAU;
+    const target = swayBase + Math.sin(t * 0.5) * 0.42;
+    group.rotation.y += (target - group.rotation.y) * (1 - Math.exp(-1.6 * dt));
+  } else {
+    swayBase = null;
+    group.rotation.y += camState.spin * dt;
+  }
+  group.rotation.x *= 0.98; // ease the tilt back to level
+}
+
+/* Worry-words orbit the brain. A word fades out whenever it would cover the
+   active text panel, leave the screen or slip under the header, so the copy
+   always stays readable. Words behind the brain are dimmer. */
+function updateWords(t, dt, groupDist) {
+  const showAll = desiredShape === "brain" && currentShape === "brain";
+  const panel = sections[activeIndex] && sections[activeIndex].querySelector(".panel-inner");
+  const pr = panel ? panel.getBoundingClientRect() : null;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+
+  for (let k = 0; k < obsessionSprites.length; k++) {
+    const s = obsessionSprites[k];
+    const d = s.userData;
+    const m = s.material;
+    const a = t * d.speed + d.phase;
+    s.position.set(
+      Math.cos(a) * d.radius * 0.95,
+      Math.sin(t * d.wobble + d.phase * 2) * 0.45 + 0.15,
+      Math.sin(a) * d.radius
+    );
+
+    let target = 0;
+    if (showAll) {
+      s.getWorldPosition(_wp);
+      const dist = camera.position.distanceTo(_wp);
+      _ndc.copy(_wp).project(camera);
+      const sx = ((_ndc.x + 1) / 2) * vw, sy = ((1 - _ndc.y) / 2) * vh;
+      const ppu = vh / (2 * dist * tanHalf); // screen pixels per world unit here
+      const hw = s.scale.x * 0.5 * ppu * camState.fit, hh = s.scale.y * 0.5 * ppu * camState.fit;
+      const m8 = 14;
+      const coversText = pr && sx + hw > pr.left - m8 && sx - hw < pr.right + m8
+        && sy + hh > pr.top - m8 && sy - hh < pr.bottom + m8;
+      const offScreen = sx - hw < 6 || sx + hw > vw - 6 || sy - hh < 76 || sy + hh > vh - 6;
+      if (!coversText && !offScreen) {
+        const behind = smoothstep((dist - groupDist + 0.6) / 1.2); // 0 front … 1 back
+        const flicker = 0.85 + 0.15 * Math.sin(t * 1.3 + d.phase * 3);
+        target = 0.9 * (1 - 0.6 * behind) * flicker;
+      }
+    }
+    m.opacity += (target - m.opacity) * Math.min(1, 3 * dt);
+    s.visible = m.opacity > 0.01;
+  }
+}
 
 function tick() {
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -696,6 +936,7 @@ function tick() {
   uniforms.uTime.value = t;
   aurora.material.uniforms.uTime.value = t;
   scene.userData.stars.sMat.uniforms.uTime.value = t;
+  if (!REDUCED) scene.userData.stars.stars.rotation.y += dt * 0.006; // slow sky drift
 
   // start the pending morph as soon as its target shape exists
   if (desiredShape !== currentShape && SHAPES[desiredShape]) morphTo(desiredShape);
@@ -706,14 +947,20 @@ function tick() {
     uniforms.uProgress.value = Math.min(1, p);
     if (p >= 1) morphActive = false;
   }
+  updateShapeMotion(t, dt);
 
   // camera glide toward the active preset + mouse parallax
   const preset = SECTION_PRESETS[activeIndex];
-  const wide = window.innerWidth > 900;
-  camState.pos.lerp(new THREE.Vector3(...preset.cam), 1 - Math.exp(-2.2 * dt));
-  camState.look.lerp(new THREE.Vector3(...preset.look), 1 - Math.exp(-2.2 * dt));
+  const ease = 1 - Math.exp(-2.2 * dt);
+  camState.pos.lerp(_presetPos.set(...preset.cam), ease);
+  camState.look.lerp(_presetLook.set(...preset.look), ease);
   camState.spin += (preset.spin - camState.spin) * (1 - Math.exp(-2 * dt));
-  camState.offX += ((wide ? preset.offX : 0) - camState.offX) * (1 - Math.exp(-2.2 * dt));
+  // depth of the shape along the view direction (not the slanted distance)
+  camera.getWorldDirection(_fwd);
+  const depth = Math.max(1, _fwd.dot(_toGroup.copy(group.position).sub(camera.position)));
+  const fitTarget = layoutFit(preset, depth);
+  camState.offX += (fitTarget.off - camState.offX) * ease;
+  camState.fit += (fitTarget.fit - camState.fit) * ease;
 
   camera.position.set(
     camState.pos.x + parallax.x * 0.35,
@@ -722,45 +969,21 @@ function tick() {
   );
   camera.lookAt(camState.look);
   group.position.x = camState.offX;
+  group.scale.setScalar(camState.fit);
 
-  // rotation: user drag has priority; inertia carries on, auto-spin resumes when calm
-  if (drag.active) {
-    drag.idle = 0;
-  } else {
-    group.rotation.y += drag.velY;
-    group.rotation.x = Math.max(-0.65, Math.min(0.65, group.rotation.x + drag.velX));
-    drag.velY *= 0.94;
-    drag.velX *= 0.94;
-    drag.idle += dt;
-    if (!REDUCED && drag.idle > 1.5) {
-      group.rotation.y += camState.spin * dt;
-      group.rotation.x *= 0.98; // ease the tilt back to level
-    }
-  }
+  updateRotation(t, dt);
 
-  // obsessive thoughts orbit the brain, dissolve for every other shape
-  {
-    const show = desiredShape === "brain" && currentShape === "brain" ? 1 : 0;
-    for (let k = 0; k < obsessionSprites.length; k++) {
-      const s = obsessionSprites[k];
-      const d = s.userData;
-      const m = s.material;
-      m.opacity += ((show ? 0.85 : 0) - m.opacity) * Math.min(1, 2.2 * dt);
-      if (m.opacity < 0.01) { s.visible = false; continue; }
-      s.visible = true;
-      const a = t * d.speed + d.phase;
-      s.position.set(
-        Math.cos(a) * d.radius,
-        Math.sin(t * d.wobble + d.phase * 2) * 0.55 + 0.15,
-        Math.sin(a) * d.radius
-      );
-    }
-  }
+  // keep the shape itself in focus; nearer/farther particles soften
+  const groupDist = camera.position.distanceTo(group.position);
+  uniforms.uFocus.value = groupDist;
+
+  updateWords(t, dt, groupDist);
 
   // pointer world position on the z=0 plane (in group-local x)
   raycaster.setFromCamera(pointerNDC, camera);
   if (raycaster.ray.intersectPlane(planeZ, pointerWorld)) {
     pointerWorld.x -= camState.offX;
+    pointerWorld.divideScalar(camState.fit);
     pointerWorld.applyAxisAngle(new THREE.Vector3(0, 1, 0), -group.rotation.y);
     uniforms.uPointer.value.lerp(pointerWorld, 0.2);
   }
@@ -814,12 +1037,64 @@ async function init() {
 
   document.getElementById("loader").classList.add("is-done");
   tick();
+  // the hero text rises in as the loader fades
+  setTimeout(() => {
+    const hero = document.querySelector(".panel-hero .panel-inner");
+    if (hero) hero.classList.add("is-in");
+  }, 250);
 
   // the remaining shapes stream in behind the live scene, in scroll order;
   // pending morphs fire from tick() the moment their shape is ready
   await generateShape("heart", 4000);
   await generateShape("lotus", 9000);
   await generateShape("galaxy", 9000);
+}
+
+/* -------------------------------------------- page motion (text + progress) */
+{
+  const root = document.documentElement;
+  const panels = [...document.querySelectorAll(".panel-inner")];
+
+  // staggered reveal: each panel's children rise in one after another
+  if (!REDUCED) {
+    root.classList.add("js-reveal");
+    panels.forEach((panel) => {
+      [...panel.children].forEach((c, i) => c.style.setProperty("--i", i));
+      panel.querySelectorAll(".chips li, .blog-card, .hero-actions .btn")
+        .forEach((c, i) => c.style.setProperty("--j", i));
+    });
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) {
+          e.target.classList.add("is-in");
+          io.unobserve(e.target);
+        }
+      }
+    }, { threshold: 0.15 });
+    // the hero waits for the loader (see init)
+    panels.filter((p) => !p.closest(".panel-hero")).forEach((p) => io.observe(p));
+  }
+
+  // reading progress line under the header
+  const bar = document.createElement("div");
+  bar.className = "scroll-progress";
+  bar.setAttribute("aria-hidden", "true");
+  document.body.appendChild(bar);
+  const onScroll = () => {
+    const max = root.scrollHeight - window.innerHeight;
+    bar.style.transform = `scaleX(${max > 0 ? Math.min(1, window.scrollY / max) : 0})`;
+  };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+
+  // a soft light follows the cursor across glass cards
+  document.addEventListener("pointermove", (e) => {
+    const card = e.target.closest && e.target.closest(".card, .blog-card");
+    if (!card) return;
+    const r = card.getBoundingClientRect();
+    card.style.setProperty("--mx", `${e.clientX - r.left}px`);
+    card.style.setProperty("--my", `${e.clientY - r.top}px`);
+  }, { passive: true });
 }
 
 init();
